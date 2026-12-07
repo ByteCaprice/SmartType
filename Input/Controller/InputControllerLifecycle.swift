@@ -61,7 +61,7 @@ extension InputController {
 
     override func hidePalettes() {
         MainActor.assumeIsolated {
-            CandidateWindow.shared.hide()
+            cancelPredictions()
         }
     }
 

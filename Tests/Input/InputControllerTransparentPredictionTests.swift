@@ -182,6 +182,81 @@ final class InputControllerTransparentPredictionTests: XCTestCase {
         XCTAssertEqual(controller.state.compositionBuffer, "")
     }
 
+    func testHidePalettesCancelsDeferredRefreshAndPreservesMirrorForNextLetter() async throws {
+        let predictor = RecordingPredictionProvider()
+        controller.spellPredictor = predictor
+        XCTAssertTrue(try type("h", keyCode: 4))
+        let pendingRefresh = try XCTUnwrap(controller.pendingTransparentPredictionUpdate)
+        await predictionDelay.waitUntilPending()
+
+        controller.hidePalettes()
+
+        XCTAssertTrue(pendingRefresh.isCancelled)
+        XCTAssertNil(controller.pendingTransparentPredictionUpdate)
+        predictionDelay.resumeAll()
+        // The manual delay ignores cancellation: await the saved task, not the
+        // controller's cleared reference, before checking for delayed side effects.
+        await pendingRefresh.value
+
+        XCTAssertFalse(CandidateWindow.shared.isVisible)
+        XCTAssertNil(controller.state.predictionSnapshot)
+        XCTAssertTrue(predictor.prefixes.isEmpty)
+        XCTAssertEqual(client.windowLevelQueryCount, 0)
+        XCTAssertEqual(client.attributesQueryCount, 0)
+        XCTAssertEqual(controller.state.compositionBuffer, "h")
+        XCTAssertTrue(controller.state.mirrorsClientText)
+        XCTAssertEqual(controller.state.compositionBaseline, NSRange(location: 0, length: 0))
+        XCTAssertEqual(controller.state.expectedCursor, 1)
+        XCTAssertEqual(controller.state.compositionClientBundleID, "com.google.Chrome")
+        XCTAssertEqual(client.document, "h")
+        XCTAssertEqual(client.insertedText, ["h"])
+        XCTAssertTrue(client.markedText.isEmpty)
+
+        XCTAssertTrue(try type("e", keyCode: 14))
+        let nextRefresh = try XCTUnwrap(controller.pendingTransparentPredictionUpdate)
+        await predictionDelay.waitUntilPending()
+        predictionDelay.resumeAll()
+        await nextRefresh.value
+
+        XCTAssertTrue(CandidateWindow.shared.isVisible)
+        XCTAssertEqual(predictor.prefixes, ["he"])
+        XCTAssertEqual(controller.state.predictionSnapshot?.buffer, "he")
+        XCTAssertEqual(controller.state.currentPredictions, ["hello"])
+        XCTAssertEqual(client.windowLevelQueryCount, 1)
+        XCTAssertEqual(client.attributesQueryCount, 1)
+        XCTAssertEqual(controller.state.compositionBuffer, "he")
+        XCTAssertTrue(controller.state.mirrorsClientText)
+        XCTAssertEqual(controller.state.expectedCursor, 2)
+        XCTAssertEqual(client.document, "he")
+        XCTAssertEqual(client.insertedText, ["h", "e"])
+        XCTAssertTrue(client.markedText.isEmpty)
+    }
+
+    func testSpaceAfterHidingPalettesDuringDebounceStaysLiteral() async throws {
+        let predictor = RecordingPredictionProvider()
+        controller.spellPredictor = predictor
+        XCTAssertTrue(try type("h", keyCode: 4))
+        let pendingRefresh = try XCTUnwrap(controller.pendingTransparentPredictionUpdate)
+        await predictionDelay.waitUntilPending()
+
+        controller.hidePalettes()
+        XCTAssertTrue(try type(" ", keyCode: KeyCode.space.rawValue))
+        predictionDelay.resumeAll()
+        await pendingRefresh.value
+
+        XCTAssertFalse(CandidateWindow.shared.isVisible)
+        XCTAssertNil(controller.pendingTransparentPredictionUpdate)
+        XCTAssertNil(controller.state.predictionSnapshot)
+        XCTAssertTrue(predictor.prefixes.isEmpty)
+        XCTAssertEqual(client.windowLevelQueryCount, 0)
+        XCTAssertEqual(client.attributesQueryCount, 0)
+        XCTAssertEqual(controller.state.compositionBuffer, "")
+        XCTAssertFalse(controller.state.mirrorsClientText)
+        XCTAssertEqual(client.document, "h ")
+        XCTAssertEqual(client.insertedText, ["h", " "])
+        XCTAssertTrue(client.markedText.isEmpty)
+    }
+
     func testSelectionChangeBeforeDeferredRefreshDiscardsStaleMirror() async throws {
         try type("h", keyCode: 4)
         client.selectedLocation = 9
@@ -839,12 +914,22 @@ final class InputControllerTransparentPredictionTests: XCTestCase {
 
 @MainActor private final class ManualPredictionDelay {
     private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var pendingObserver: CheckedContinuation<Void, Never>?
 
     var pendingCount: Int { continuations.count }
 
     func wait() async {
         await withCheckedContinuation { continuation in
             continuations.append(continuation)
+            pendingObserver?.resume()
+            pendingObserver = nil
+        }
+    }
+
+    func waitUntilPending() async {
+        guard continuations.isEmpty else { return }
+        await withCheckedContinuation { continuation in
+            pendingObserver = continuation
         }
     }
 
@@ -854,6 +939,19 @@ final class InputControllerTransparentPredictionTests: XCTestCase {
         for continuation in pending {
             continuation.resume()
         }
+    }
+}
+
+@MainActor private final class RecordingPredictionProvider: PredictionProviding {
+    private(set) var prefixes: [String] = []
+
+    func predictionResult(prefix: String, limit _: Int) -> PredictionResult {
+        prefixes.append(prefix)
+        return PredictionResult(
+            predictions: ["hello"],
+            defaultSpaceAction: .prediction(index: 0),
+            reason: .prefixCompletion
+        )
     }
 }
 

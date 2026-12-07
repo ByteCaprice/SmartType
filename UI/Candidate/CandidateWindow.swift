@@ -36,6 +36,7 @@ import InputMethodKit
     private var lastCursorRect: NSRect = .zero
     private var lastValidCursorRect: NSRect?
     private var cursorClientIdentifier: ObjectIdentifier?
+    private var lastPanelFrame: (requested: NSRect, actual: NSRect)?
 
     // MARK: - Public accessors
 
@@ -65,13 +66,17 @@ import InputMethodKit
 
     // MARK: - Init
 
-    init() {
-        panel = NSPanel(
+    convenience init() {
+        self.init(panel: NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 30),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: true,
-        )
+        ))
+    }
+
+    init(panel: NSPanel) {
+        self.panel = panel
         panel.level = .popUpMenu
         panel.hasShadow = true
         panel.isOpaque = false
@@ -210,6 +215,7 @@ import InputMethodKit
     }
 
     func hide() {
+        guard gridState != nil || panel.isVisible else { return }
         panel.orderOut(nil)
         gridState = nil
         hasActiveSelection = false
@@ -381,7 +387,12 @@ import InputMethodKit
     }
 
     private func presentPanel(at origin: NSPoint, width: CGFloat, height: CGFloat) {
-        panel.setFrame(NSRect(x: origin.x, y: origin.y, width: width, height: height), display: true)
+        let frame = NSRect(x: origin.x, y: origin.y, width: width, height: height)
+        // AppKit can round fractional coordinates. Also reapply after an external move.
+        if lastPanelFrame?.requested != frame || lastPanelFrame?.actual != panel.frame {
+            panel.setFrame(frame, display: true)
+            lastPanelFrame = (requested: frame, actual: panel.frame)
+        }
         panel.orderFront(nil)
     }
 

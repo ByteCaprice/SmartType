@@ -107,6 +107,8 @@ private struct PredictionCellPresentation {
     private var selectedTextColor = NSColor.alternateSelectedControlTextColor
     private var pillRadius: CGFloat = 6
     private var cachedTheme: Theme = .defaultTheme
+    private var spaceKeyIcon = NSAttributedString()
+    private var checkmarkIcon = NSAttributedString()
     private(set) var accessibilityCandidateLabels: [String] = []
     private(set) var accessibilitySelectedCandidateLabel: String?
     private(set) var visualCandidateLabels: [String] = []
@@ -261,6 +263,8 @@ private struct PredictionCellPresentation {
         wordFont = NSFont.systemFont(ofSize: theme.wordFontSize, weight: theme.fontWeight)
         numberFont = NSFont.monospacedDigitSystemFont(ofSize: theme.numberFontSize, weight: theme.numberFontWeight)
         baselineOffset = (theme.wordFontSize - theme.numberFontSize) / 3.0
+        spaceKeyIcon = symbolIcon(systemName: "space", fallback: "␣")
+        checkmarkIcon = symbolIcon(systemName: "checkmark", fallback: "✓")
         pillRadius = max(theme.cornerRadius - 2, 2)
         var separatorCGColor: CGColor?
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -421,7 +425,9 @@ private struct PredictionCellPresentation {
         ]))
         attributed.append(NSAttributedString(string: "\u{201D}", attributes: quoteAttrs))
 
-        container.label.attributedStringValue = attributed
+        if !container.label.attributedStringValue.isEqual(to: attributed) {
+            container.label.attributedStringValue = attributed
+        }
         container.label.isHidden = false
         container.isHidden = false
         configureAccessibilityCell(
@@ -462,7 +468,9 @@ private struct PredictionCellPresentation {
             appendSpaceKeyIcon(to: attributed)
         }
 
-        container.label.attributedStringValue = attributed
+        if !container.label.attributedStringValue.isEqual(to: attributed) {
+            container.label.attributedStringValue = attributed
+        }
         container.label.isHidden = false
         container.isHidden = false
         configureAccessibilityCell(
@@ -486,7 +494,7 @@ private struct PredictionCellPresentation {
 @MainActor private extension CandidateView {
     func appendSpaceKeyIcon(to attributed: NSMutableAttributedString) {
         attributed.append(NSAttributedString(string: "  "))
-        attributed.append(symbolIcon(systemName: "space", fallback: "␣"))
+        attributed.append(spaceKeyIcon)
     }
 
     private func symbolIcon(systemName: String, fallback: String) -> NSAttributedString {
@@ -607,7 +615,9 @@ private struct PredictionCellPresentation {
     ) {
         guard action == .literal, let literalText, !literalText.isEmpty else {
             spaceHintText = nil
-            spaceHintLabel.stringValue = ""
+            if !spaceHintLabel.stringValue.isEmpty {
+                spaceHintLabel.stringValue = ""
+            }
             spaceHintLabel.isHidden = true
             spaceHintHeightConstraint.constant = 0
             setAccessibilityLabel("SmartType candidates")
@@ -616,14 +626,16 @@ private struct PredictionCellPresentation {
 
         let description = reason == .exactCompletion ? "Exact match" : "Keep typed"
         let indicator = NSMutableAttributedString(
-            attributedString: symbolIcon(systemName: "checkmark", fallback: "✓")
+            attributedString: checkmarkIcon
         )
         indicator.append(NSAttributedString(string: "  \(description)", attributes: [
             .font: numberFont,
             .foregroundColor: cachedTheme.numberLabelColor,
             .baselineOffset: baselineOffset,
         ]))
-        spaceHintLabel.attributedStringValue = indicator
+        if !spaceHintLabel.attributedStringValue.isEqual(to: indicator) {
+            spaceHintLabel.attributedStringValue = indicator
+        }
         spaceHintText = spaceHintLabel.stringValue
         spaceHintLabel.isHidden = false
         spaceHintHeightConstraint.constant = ceil(numberFont.ascender - numberFont.descender) + 4
@@ -631,6 +643,7 @@ private struct PredictionCellPresentation {
     }
 
     private func hideCell(_ container: HighlightContainerView) {
+        guard !container.isHidden else { return }
         container.label.stringValue = ""
         container.label.isHidden = true
         container.isHidden = true

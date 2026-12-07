@@ -1,4 +1,6 @@
 @testable import SwiftType
+import AppKit
+import InputMethodKit
 import XCTest
 
 /// Tests for `CandidateWindow` show/hide and literal-slot edge cases.
@@ -26,6 +28,150 @@ import XCTest
     func testShowWithEmptyCandidatesButLiteralTextStaysVisible() {
         CandidateWindow.shared.show(candidates: [], literalText: "hel", client: nil)
         XCTAssertTrue(CandidateWindow.shared.isVisible)
+    }
+
+    func testRepeatedPresentationSkipsIdenticalFramesButKeepsGeometryFresh() {
+        let panel = RecordingCandidatePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 30),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        let window = CandidateWindow(panel: panel)
+        let client = CandidateGeometryClient()
+        if let visibleFrame = NSScreen.main?.visibleFrame {
+            client.cursorRect.origin = NSPoint(x: visibleFrame.midX, y: visibleFrame.midY)
+        }
+        client.cursorRect.origin.y += 0.25 // Exercise AppKit's fractional-frame rounding.
+        defer { window.hide() }
+
+        window.show(candidates: ["hello", "help"], layout: .vertical, client: client)
+        let initialFrame = panel.frame
+        let frameUpdates = panel.frameUpdateCount
+
+        window.show(candidates: ["hello", "help"], layout: .vertical, client: client)
+
+        XCTAssertEqual(panel.frame, initialFrame)
+        XCTAssertEqual(panel.frameUpdateCount, frameUpdates)
+        XCTAssertEqual(client.geometryQueryCount, 2)
+        XCTAssertEqual(client.windowLevelQueryCount, 2)
+        XCTAssertTrue(window.isVisible)
+
+        var shiftedFrame = panel.frame
+        shiftedFrame.origin.x += 10
+        panel.setFrame(shiftedFrame, display: false)
+        let shiftedFrameUpdates = panel.frameUpdateCount
+        window.show(candidates: ["hello", "help"], layout: .vertical, client: client)
+
+        XCTAssertEqual(panel.frame, initialFrame)
+        XCTAssertEqual(panel.frameUpdateCount, shiftedFrameUpdates + 1)
+
+        client.cursorRect.origin.x += 30
+        client.windowLevelValue = 8
+        window.show(candidates: ["hello", "help"], layout: .vertical, client: client)
+
+        XCTAssertNotEqual(panel.frame.origin, initialFrame.origin)
+        XCTAssertGreaterThan(panel.frameUpdateCount, frameUpdates)
+        XCTAssertEqual(panel.level.rawValue, 9)
+        XCTAssertEqual(client.geometryQueryCount, 4)
+    }
+
+    func testRepeatedHideOnlyOrdersOutOnceAndClearsActions() {
+        let panel = RecordingCandidatePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 30),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        let window = CandidateWindow(panel: panel)
+        var selectedIndex: Int?
+        window.show(
+            candidates: ["hello"],
+            client: nil,
+            candidateSelectionHandler: { selectedIndex = $0 }
+        )
+        let orderOutCount = panel.orderOutCount
+
+        window.hide()
+        window.hide()
+
+        XCTAssertEqual(panel.orderOutCount, orderOutCount + 1)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(window.accessibilityCandidateLabels.isEmpty)
+        XCTAssertFalse(window.performAccessibilityCandidateSelection(at: 0))
+        XCTAssertNil(selectedIndex)
+    }
+
+    func testRepeatedGridUpdateSkipsUnchangedTextButRefreshesActionsAndSpaceTarget() throws {
+        let view = CandidateView(frame: .zero)
+        let grid = try XCTUnwrap(view.subviews.compactMap { $0 as? NSGridView }.first)
+        let container = try XCTUnwrap(grid.cell(atColumnIndex: 0, rowIndex: 0).contentView)
+        let label = try XCTUnwrap(container.subviews.compactMap { $0 as? NSTextField }.first)
+        let cell = RecordingCandidateTextCell(textCell: "")
+        label.cell = cell
+        var state = GridCandidateState(
+            columnCount: 1,
+            hasLiteral: false,
+            maxVisibleRows: Constants.gridMaxVisibleRows,
+            predictions: ["hello", "help"]
+        )
+        state.isExpanded = true
+        let presentation = CandidateSpacePresentation(
+            action: .prediction(index: 0),
+            reason: .prefixCompletion,
+            literalText: "hel"
+        )
+        var selectedIndex: Int?
+        view.candidateSelectionHandler = { selectedIndex = $0 }
+        view.updateGrid(state, layout: .vertical, showsSelection: false, spacePresentation: presentation)
+        let textUpdates = cell.attributedTextUpdateCount
+        XCTAssertGreaterThan(textUpdates, 0)
+
+        view.candidateSelectionHandler = { selectedIndex = $0 + 10 }
+        view.updateGrid(state, layout: .vertical, showsSelection: false, spacePresentation: presentation)
+
+        XCTAssertEqual(cell.attributedTextUpdateCount, textUpdates)
+        XCTAssertTrue(view.performAccessibilityCandidateSelection(at: 0))
+        XCTAssertEqual(selectedIndex, 10, "unchanged labels must still receive the current action")
+
+        view.updateGrid(
+            state,
+            layout: .vertical,
+            showsSelection: false,
+            spacePresentation: CandidateSpacePresentation(
+                action: .prediction(index: 1),
+                reason: .prefixCompletion,
+                literalText: "hel"
+            )
+        )
+
+        XCTAssertGreaterThan(cell.attributedTextUpdateCount, textUpdates)
+        XCTAssertEqual(view.accessibilityCandidateLabels, ["1, hello", "2, help, Space accepts help"])
+    }
+
+    func testSameCandidatesUpdateLiteralReasonAndResetExplicitSelection() throws {
+        CandidateWindow.shared.show(
+            candidates: ["apply", "apple"],
+            defaultSpaceReason: .exactCompletion,
+            literalSpaceText: "app",
+            layout: .vertical,
+            client: nil
+        )
+        XCTAssertTrue(try XCTUnwrap(CandidateWindow.shared.spaceHintText).contains("Exact match"))
+        CandidateWindow.shared.moveActiveRowDown()
+        XCTAssertNotNil(CandidateWindow.shared.selectedCandidate())
+
+        CandidateWindow.shared.show(
+            candidates: ["apply", "apple"],
+            defaultSpaceReason: .fallbackLiteral,
+            literalSpaceText: "app",
+            layout: .vertical,
+            client: nil
+        )
+
+        XCTAssertTrue(try XCTUnwrap(CandidateWindow.shared.spaceHintText).contains("Keep typed"))
+        XCTAssertNil(CandidateWindow.shared.selectedCandidate())
+        XCTAssertNil(CandidateWindow.shared.accessibilitySelectedCandidateLabel)
     }
 
     // MARK: - Accessibility
@@ -286,4 +432,74 @@ import XCTest
         XCTAssertNil(CandidateWindow.shared.selectedCandidate())
     }
 
+}
+
+@MainActor private final class RecordingCandidatePanel: NSPanel {
+    private(set) var frameUpdateCount = 0
+    private(set) var orderOutCount = 0
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        frameUpdateCount += 1
+        super.setFrame(frameRect, display: flag)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        orderOutCount += 1
+        super.orderOut(sender)
+    }
+}
+
+@MainActor private final class RecordingCandidateTextCell: NSTextFieldCell {
+    private(set) var attributedTextUpdateCount = 0
+
+    override var attributedStringValue: NSAttributedString {
+        get { super.attributedStringValue }
+        set {
+            attributedTextUpdateCount += 1
+            super.attributedStringValue = newValue
+        }
+    }
+}
+
+private final class CandidateGeometryClient: NSObject, IMKTextInput {
+    var cursorRect = NSRect(x: 100, y: 500, width: 1, height: 20)
+    var windowLevelValue: CGWindowLevel = 0
+    private(set) var geometryQueryCount = 0
+    private(set) var windowLevelQueryCount = 0
+
+    func attributes(
+        forCharacterIndex _: Int,
+        lineHeightRectangle: UnsafeMutablePointer<NSRect>?
+    ) -> [AnyHashable: Any]? {
+        geometryQueryCount += 1
+        lineHeightRectangle?.pointee = cursorRect
+        return [:]
+    }
+
+    func windowLevel() -> CGWindowLevel {
+        windowLevelQueryCount += 1
+        return windowLevelValue
+    }
+
+    func insertText(_: Any, replacementRange _: NSRange) {}
+    func setMarkedText(_: Any, selectionRange _: NSRange, replacementRange _: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from _: NSRange) -> NSAttributedString! { nil }
+    func length() -> Int { 0 }
+    func characterIndex(
+        for _: NSPoint,
+        tracking _: IMKLocationToOffsetMappingMode,
+        inMarkedRange _: UnsafeMutablePointer<ObjCBool>!
+    ) -> Int { 0 }
+
+    func validAttributesForMarkedText() -> [Any] { [] }
+    func overrideKeyboard(withKeyboardNamed _: String!) {}
+    func selectMode(_: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.apple.TextEdit" }
+    func supportsProperty(_: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "candidate-geometry-client" }
+    func string(from _: NSRange, actualRange _: NSRangePointer!) -> String! { nil }
+    func firstRect(forCharacterRange _: NSRange, actualRange _: NSRangePointer!) -> NSRect { .zero }
 }

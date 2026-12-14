@@ -19,7 +19,6 @@ enum DefaultSpaceReason: Equatable, Sendable {
 struct SpellCheckEvidence: Equatable, Sendable {
     var completions: [String]
     var correction: String?
-    var guesses: [String]
     var isLearnedWord: Bool
     var isIgnoredWord: Bool
 }
@@ -37,15 +36,18 @@ struct PredictionResult: Equatable, Sendable {
 
 /// Pure ranking policy kept separate from the live NSSpellChecker dependency.
 enum SmartSpacePolicy {
-    static func rank(prefix: String, evidence: SpellCheckEvidence, limit: Int) -> PredictionResult {
+    static func rank(
+        prefix: String,
+        evidence: SpellCheckEvidence,
+        limit: Int,
+        guesses: () -> [String]
+    ) -> PredictionResult {
         guard !prefix.isEmpty, limit > 0 else {
             return PredictionResult(predictions: [], defaultSpaceAction: .literal, reason: .fallbackLiteral)
         }
 
         let lowercasedPrefix = prefix.lowercased()
-        let hasExactCompletion = evidence.completions.contains {
-            $0.lowercased() == lowercasedPrefix
-        }
+        var hasExactCompletion = false
         let isProtected = evidence.isLearnedWord
             || evidence.isIgnoredWord
             || !isAutomaticCompletionToken(prefix)
@@ -53,26 +55,33 @@ enum SmartSpacePolicy {
         var predictions: [String] = []
         var seen = Set<String>()
 
-        func add(_ word: String) {
-            guard predictions.count < limit, !word.isEmpty else { return }
-            let lowercasedWord = word.lowercased()
+        func add(_ word: String, lowercasedWord: String) {
+            guard !word.isEmpty else { return }
             guard lowercasedWord != lowercasedPrefix, seen.insert(lowercasedWord).inserted else { return }
             predictions.append(word)
         }
 
-        let prefixCompletions = evidence.completions.filter {
-            let candidate = $0.lowercased()
-            return candidate != lowercasedPrefix && candidate.hasPrefix(lowercasedPrefix)
+        for completion in evidence.completions {
+            // Even an exact match beyond the display limit protects literal Space.
+            if predictions.count == limit, hasExactCompletion || isProtected { break }
+            let candidate = completion.lowercased()
+            if candidate == lowercasedPrefix {
+                hasExactCompletion = true
+            } else if predictions.count < limit, candidate.hasPrefix(lowercasedPrefix) {
+                add(completion, lowercasedWord: candidate)
+            }
         }
-        for completion in prefixCompletions {
-            add(completion)
-        }
+        let hasPrefixCompletion = !predictions.isEmpty
 
-        if let correction = evidence.correction {
-            add(correction)
+        if predictions.count < limit, let correction = evidence.correction {
+            add(correction, lowercasedWord: correction.lowercased())
         }
-        for guess in evidence.guesses {
-            add(guess)
+        let hasAutomaticCandidate = !predictions.isEmpty
+        if predictions.count < limit {
+            for guess in guesses() {
+                add(guess, lowercasedWord: guess.lowercased())
+                if predictions.count == limit { break }
+            }
         }
 
         if isProtected {
@@ -89,26 +98,11 @@ enum SmartSpacePolicy {
                 reason: .exactCompletion
             )
         }
-        if !prefixCompletions.isEmpty,
-           let index = predictions.firstIndex(where: {
-               $0.lowercased() == prefixCompletions[0].lowercased()
-           })
-        {
+        if hasAutomaticCandidate {
             return PredictionResult(
                 predictions: predictions,
-                defaultSpaceAction: .prediction(index: index),
-                reason: .prefixCompletion
-            )
-        }
-        if let correction = evidence.correction,
-           let index = predictions.firstIndex(where: {
-               $0.lowercased() == correction.lowercased()
-           })
-        {
-            return PredictionResult(
-                predictions: predictions,
-                defaultSpaceAction: .prediction(index: index),
-                reason: .correction
+                defaultSpaceAction: .prediction(index: 0),
+                reason: hasPrefixCompletion ? .prefixCompletion : .correction
             )
         }
         return PredictionResult(
@@ -122,27 +116,21 @@ enum SmartSpacePolicy {
     /// contractions. Acronyms, identifiers, non-Latin text, and dangling apostrophes
     /// remain literal unless the user explicitly chooses a candidate.
     static func isAutomaticCompletionToken(_ token: String) -> Bool {
-        guard !token.isEmpty else { return false }
-
-        let apostrophes: Set<Unicode.Scalar> = ["'", "\u{2019}"]
-        let scalars = Array(token.unicodeScalars)
-        guard scalars.indices.allSatisfy({ index in
-            let scalar = scalars[index]
-            let value = scalar.value
-            let isASCIILetter = (65 ... 90).contains(value) || (97 ... 122).contains(value)
-            if isASCIILetter { return true }
-            guard apostrophes.contains(scalar), index > 0, index < scalars.count - 1 else {
+        var needsLetter = true
+        for (index, scalar) in token.unicodeScalars.enumerated() {
+            switch scalar {
+            case "a" ... "z":
+                needsLetter = false
+            case "A" ... "Z" where index == 0:
+                needsLetter = false
+            case "'", "\u{2019}":
+                guard !needsLetter else { return false }
+                needsLetter = true
+            default:
                 return false
             }
-            return !apostrophes.contains(scalars[index - 1])
-        }) else {
-            return false
         }
-
-        let letters = scalars.filter { !apostrophes.contains($0) }
-        guard !letters.isEmpty else { return false }
-        let uppercaseIndices = letters.indices.filter { letters[$0].properties.isUppercase }
-        return uppercaseIndices.isEmpty || uppercaseIndices == [letters.startIndex]
+        return !needsLetter
     }
 }
 
@@ -161,14 +149,7 @@ enum SmartSpacePolicy {
 
     func predictionResult(prefix: String, limit: Int) -> PredictionResult {
         guard limit > 0, !prefix.isEmpty else {
-            return SmartSpacePolicy.rank(
-                prefix: prefix,
-                evidence: SpellCheckEvidence(
-                    completions: [], correction: nil, guesses: [],
-                    isLearnedWord: false, isIgnoredWord: false
-                ),
-                limit: limit
-            )
+            return PredictionResult(predictions: [], defaultSpaceAction: .literal, reason: .fallbackLiteral)
         }
 
         let prefixRange = NSRange(location: 0, length: (prefix as NSString).length)
@@ -194,17 +175,14 @@ enum SmartSpacePolicy {
             $0.compare(prefix, options: .caseInsensitive) == .orderedSame
         }
 
-        var evidence = SpellCheckEvidence(
+        let evidence = SpellCheckEvidence(
             completions: completions,
             correction: correction,
-            guesses: [],
             isLearnedWord: isLearnedWord,
             isIgnoredWord: isIgnoredWord
         )
-        var result = SmartSpacePolicy.rank(prefix: prefix, evidence: evidence, limit: limit)
-
-        if result.predictions.count < limit {
-            evidence.guesses = PerformanceTrace.measure("Spell guesses") {
+        return SmartSpacePolicy.rank(prefix: prefix, evidence: evidence, limit: limit) {
+            PerformanceTrace.measure("Spell guesses") {
                 spellChecker.guesses(
                     forWordRange: prefixRange,
                     in: prefix,
@@ -212,9 +190,7 @@ enum SmartSpacePolicy {
                     inSpellDocumentWithTag: tag,
                 ) ?? []
             }
-            result = SmartSpacePolicy.rank(prefix: prefix, evidence: evidence, limit: limit)
         }
-        return result
     }
 
     /// Compatibility accessor for callers that only need ranked alternatives.

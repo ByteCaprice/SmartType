@@ -186,6 +186,30 @@ final class SmartSpacePolicyTests: XCTestCase {
         XCTAssertEqual(result.reason, .exactCompletion)
     }
 
+    func testGuessesOnlyFillRemainingSlotsAfterDeduplication() {
+        let evidence = SpellCheckEvidence(
+            completions: ["Apple", "apple", "other"],
+            correction: "apply",
+            isLearnedWord: false,
+            isIgnoredWord: false
+        )
+        let full = SmartSpacePolicy.rank(prefix: "app", evidence: evidence, limit: 2) {
+            XCTFail("A full list should not request guesses")
+            return []
+        }
+        XCTAssertEqual(full.predictions, ["Apple", "apply"])
+
+        var requests = 0
+        let filled = SmartSpacePolicy.rank(prefix: "app", evidence: evidence, limit: 3) {
+            requests += 1
+            return ["APP", "APPLY", "apple", "apt", "ape"]
+        }
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(filled.predictions, ["Apple", "apply", "apt"])
+        XCTAssertEqual(filled.defaultSpaceAction, .prediction(index: 0))
+        XCTAssertEqual(filled.reason, .prefixCompletion)
+    }
+
     func testPrefixCompletionOutranksCorrectionForAppl() {
         let result = rank(
             "appl",
@@ -255,7 +279,7 @@ final class SmartSpacePolicyTests: XCTestCase {
     }
 
     func testAcronymMixedCaseNonLatinAndDanglingApostropheAreProtected() {
-        for token in ["API", "SwiftType", "中文", "app'"] {
+        for token in ["API", "SwiftType", "中文", "app'", "'app", "we'’re", "we’Re", "a1"] {
             let result = rank(token, completions: [token + "More"])
             XCTAssertEqual(result.defaultSpaceAction, .literal, token)
             XCTAssertEqual(result.reason, .protectedLiteral, token)
@@ -287,11 +311,10 @@ final class SmartSpacePolicyTests: XCTestCase {
             evidence: SpellCheckEvidence(
                 completions: completions,
                 correction: correction,
-                guesses: guesses,
                 isLearnedWord: isLearnedWord,
                 isIgnoredWord: isIgnoredWord
             ),
             limit: limit
-        )
+        ) { guesses }
     }
 }

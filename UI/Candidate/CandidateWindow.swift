@@ -381,7 +381,7 @@ import InputMethodKit
     }
 
     private func fittingPanelSize() -> (width: CGFloat, height: CGFloat) {
-        candidateView.layoutSubtreeIfNeeded()
+        candidateView.updateConstraintsForSubtreeIfNeeded()
         let fittingSize = candidateView.fittingSize
         return (max(fittingSize.width, Layout.minWidth), max(fittingSize.height, Layout.minHeight))
     }

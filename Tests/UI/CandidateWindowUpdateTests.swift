@@ -102,6 +102,68 @@ import XCTest
         XCTAssertNil(selectedIndex)
     }
 
+    func testEmptyGridFitsInsetsAndCanBeReusedAfterClearing() throws {
+        let view = CandidateView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+        let grid = try XCTUnwrap(view.subviews.compactMap { $0 as? NSGridView }.first)
+        XCTAssertGreaterThanOrEqual(view.fittingSize.width, 16)
+
+        let state = GridCandidateState(
+            columnCount: 2,
+            hasLiteral: false,
+            maxVisibleRows: 3,
+            predictions: ["hello", "help"]
+        )
+        view.updateGrid(state, showsSelection: false)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(grid.frame.minX, view.bounds.minX, accuracy: 0.5)
+        XCTAssertEqual(grid.frame.maxX, view.bounds.maxX, accuracy: 0.5)
+        let firstCell = try XCTUnwrap(grid.cell(atColumnIndex: 0, rowIndex: 0).contentView)
+        let secondCell = try XCTUnwrap(grid.cell(atColumnIndex: 1, rowIndex: 0).contentView)
+        XCTAssertGreaterThan(firstCell.frame.width, 0)
+        XCTAssertGreaterThan(secondCell.frame.width, 0)
+        XCTAssertLessThanOrEqual(firstCell.frame.maxX, secondCell.frame.minX)
+        view.clearAccessibilityCandidates()
+
+        XCTAssertGreaterThanOrEqual(view.fittingSize.width, 16)
+        XCTAssertTrue(view.accessibilityCandidateLabels.isEmpty)
+        view.updateGrid(state, showsSelection: false)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(grid.frame.maxX, view.bounds.maxX, accuracy: 0.5)
+        XCTAssertEqual(view.accessibilityCandidateLabels, ["1, hello", "2, help"])
+        XCTAssertGreaterThan(view.fittingSize.height, 0)
+    }
+
+    func testPresentationSizeTracksTextRowsAndSpaceHintWithoutForcedLayout() {
+        let panel = RecordingCandidatePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 30),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        let window = CandidateWindow(panel: panel)
+        let client = CandidateGeometryClient()
+        defer { window.hide() }
+
+        window.show(candidates: ["hi"], layout: .vertical, client: client)
+        let compactSize = panel.frame.size
+        window.show(candidates: [String(repeating: "w", count: 30)], layout: .vertical, client: client)
+        XCTAssertGreaterThan(panel.frame.width, compactSize.width)
+
+        window.show(candidates: ["hi", "hello"], layout: .vertical, client: client)
+        let twoRowSize = panel.frame.size
+        XCTAssertGreaterThan(twoRowSize.height, compactSize.height)
+        window.show(
+            candidates: ["hi", "hello"],
+            literalSpaceText: "hi",
+            layout: .vertical,
+            client: client
+        )
+        XCTAssertGreaterThan(panel.frame.height, twoRowSize.height)
+
+        window.show(candidates: ["hi"], layout: .vertical, client: client)
+        XCTAssertEqual(panel.frame.size, compactSize)
+    }
+
     func testRepeatedGridUpdateSkipsUnchangedTextButRefreshesActionsAndSpaceTarget() throws {
         let view = CandidateView(frame: .zero)
         let grid = try XCTUnwrap(view.subviews.compactMap { $0 as? NSGridView }.first)

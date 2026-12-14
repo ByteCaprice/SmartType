@@ -183,9 +183,12 @@ private struct PredictionCellPresentation {
         addSubview(spaceHintLabel)
         spaceHintHeightConstraint = spaceHintLabel.heightAnchor.constraint(equalToConstant: 0)
 
+        // An empty grid cannot stretch, but hidden decorations still need their insets.
+        let gridTrailingConstraint = gridView.trailingAnchor.constraint(equalTo: trailingAnchor)
+        gridTrailingConstraint.priority = .defaultHigh
         NSLayoutConstraint.activate([
             gridView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            gridView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            gridTrailingConstraint,
             gridView.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             gridView.bottomAnchor.constraint(equalTo: spaceHintLabel.topAnchor),
             spaceHintLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
